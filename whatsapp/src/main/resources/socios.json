@@ -1,0 +1,53 @@
+[
+  {
+    "id": 1,
+    "numeroSocio": "SOC-001",
+    "nombreCompleto": "Noemi Nina",
+    "telefono": "74210384",
+    "fechaVencimiento": "2025-11-13",
+     "numeroCredito": "CRED-001",
+    "email": "noe@email.com",
+    "activo": true
+  },
+  {
+     "id": 2, 
+    "numeroSocio": "SOC-002",
+    "nombreCompleto": "Marlene Soledad",
+    "telefono": "61653740",
+    "fechaVencimiento": "2025-11-15",
+     "numeroCredito": "CRED-002",
+    "email": "marlene@email.com",
+    "activo": true
+  },
+  {
+    "id": 3,
+    "numeroSocio": "SOC-003", 
+    "nombreCompleto": "Franco Nina",
+    "telefono": "67943274",
+    "fechaVencimiento": "2025-11-14",
+     "numeroCredito": "CRED-003",
+    "email": "franco@email.com",
+    "activo": true
+  },
+  
+  {
+    "id": 4,
+    "numeroSocio": "SOC-004", 
+    "nombreCompleto": "Daniel Nina ",
+    "telefono": "72390727",
+    "fechaVencimiento": "2025-11-13",
+     "numeroCredito": "CRED-004",
+    "email": "daniel@email.com",
+    "activo": true
+  },
+   {
+    "id": 5,
+    "numeroSocio": "SOC-005",
+    "nombreCompleto": "Noemi Nina",
+    "telefono": "74210384",
+    "fechaVencimiento": "2025-11-16",
+     "numeroCredito": "CRED-005",
+    "email": "noe@email.com",
+    "activo": true
+  }
+]

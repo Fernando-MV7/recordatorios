@@ -1,0 +1,879 @@
+controller
+// whatsapp-service.js - Servicio WhatsApp GRATUITO
+const { default: makeWASocket, DisconnectReason, useMultiFileAuthState } = require('@whiskeysockets/baileys');
+const express = require('express');
+const bodyParser = require('body-parser');
+const QRCode = require('qrcode');
+const pino = require('pino');
+
+const app = express();
+app.use(bodyParser.json());
+
+let sock;
+let qrCodeData = null;
+let isConnected = false;
+
+// Configuración
+const PORT = 3000;
+
+// Logger
+const logger = pino({ level: 'silent' });
+
+// Función para iniciar WhatsApp
+async function connectToWhatsApp() {
+    const { state, saveCreds } = await useMultiFileAuthState('auth_info_baileys');
+    
+    sock = makeWASocket({
+        auth: state,
+        printQRInTerminal: true,
+        logger,
+        browser: ['Sistema de Socios', 'Chrome', '1.0.0']
+    });
+
+    sock.ev.on('connection.update', async (update) => {
+        const { connection, lastDisconnect, qr } = update;
+        
+        if (qr) {
+            qrCodeData = qr;
+            console.log('\n✅ Código QR generado! Escanéalo con tu WhatsApp');
+            console.log('📱 Ve a: http://localhost:3000/qr para ver el código QR\n');
+        }
+
+        if (connection === 'close') {
+            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+            console.log('❌ Conexión cerrada. Reconectando:', shouldReconnect);
+            isConnected = false;
+            
+            if (shouldReconnect) {
+                connectToWhatsApp();
+            }
+        } else if (connection === 'open') {
+            console.log('✅ WhatsApp conectado exitosamente!');
+            isConnected = true;
+            qrCodeData = null;
+        }
+    });
+
+    sock.ev.on('creds.update', saveCreds);
+}
+
+// Función para enviar mensaje
+async function enviarMensaje(numero, mensaje) {
+    if (!isConnected) {
+        throw new Error('WhatsApp no está conectado. Por favor escanea el código QR.');
+    }
+
+    // Formatear número para Bolivia
+    let numeroFormateado = numero.replace(/[^0-9]/g, '');
+    
+    // Agregar código de país si no lo tiene
+    if (!numeroFormateado.startsWith('591')) {
+        numeroFormateado = '591' + numeroFormateado;
+    }
+    
+    // Formato de WhatsApp
+    const numeroWhatsApp = numeroFormateado + '@s.whatsapp.net';
+    
+    try {
+        await sock.sendMessage(numeroWhatsApp, { text: mensaje });
+        console.log(`✅ Mensaje enviado a ${numero}`);
+        return {
+            success: true,
+            numeroDestino: numero,
+            mensaje: 'Mensaje enviado correctamente'
+        };
+    } catch (error) {
+        console.error(`❌ Error al enviar mensaje a ${numero}:`, error.message);
+        throw error;
+    }
+}
+
+// ENDPOINTS DE LA API
+
+// Mostrar código QR en el navegador
+app.get('/qr', async (req, res) => {
+    if (!qrCodeData) {
+        return res.send(`
+            <html>
+                <head>
+                    <title>WhatsApp QR Code</title>
+                    <meta http-equiv="refresh" content="3">
+                    <style>
+                        body { 
+                            font-family: Arial, sans-serif; 
+                            text-align: center; 
+                            padding: 50px;
+                            background: #f0f0f0;
+                        }
+                        .container {
+                            background: white;
+                            padding: 30px;
+                            border-radius: 10px;
+                            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+                            max-width: 500px;
+                            margin: 0 auto;
+                        }
+                        h1 { color: #25D366; }
+                        .status { 
+                            padding: 10px; 
+                            border-radius: 5px;
+                            margin: 20px 0;
+                        }
+                        .connected { background: #d4edda; color: #155724; }
+                        .waiting { background: #fff3cd; color: #856404; }
+                    </style>
+                </head>
+                <body>
+                    <div class="container">
+                        <h1>📱 WhatsApp Service</h1>
+                        ${isConnected ? 
+                            '<div class="status connected"><strong>✅ Conectado!</strong><br>El servicio está listo para enviar mensajes</div>' : 
+                            '<div class="status waiting">⏳ Esperando conexión...<br>Esta página se actualizará automáticamente</div>'
+                        }
+                    </div>
+                </body>
+            </html>
+        `);
+    }
+
+    try {
+        const qrImage = await QRCode.toDataURL(qrCodeData);
+        res.send(`
+            <html>
+                <head>
+                    <title>Escanear QR - WhatsApp</title>
+                    <style>
+                        body { 
+                            font-family: Arial, sans-serif; 
+                            text-align: center; 
+                            padding: 50px;
+                            background: #f0f0f0;
+                        }
+                        .container {
+                            background: white;
+                            padding: 30px;
+                            border-radius: 10px;
+                            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+                            max-width: 500px;
+                            margin: 0 auto;
+                        }
+                        h1 { color: #25D366; }
+                        img { 
+                            border: 2px solid #25D366; 
+                            border-radius: 10px;
+                            margin: 20px 0;
+                        }
+                        .instructions {
+                            background: #e7f3ff;
+                            padding: 15px;
+                            border-radius: 5px;
+                            margin: 20px 0;
+                            text-align: left;
+                        }
+                        .instructions ol {
+                            margin: 10px 0;
+                        }
+                        .instructions li {
+                            margin: 5px 0;
+                        }
+                    </style>
+                </head>
+                <body>
+                    <div class="container">
+                        <h1>📱 Escanear Código QR</h1>
+                        <img src="${qrImage}" alt="QR Code" width="300" />
+                        <div class="instructions">
+                            <strong>Instrucciones:</strong>
+                            <ol>
+                                <li>Abre WhatsApp en tu teléfono (${process.env.PHONE_NUMBER || '79430777'})</li>
+                                <li>Ve a <strong>Configuración</strong> → <strong>Dispositivos vinculados</strong></li>
+                                <li>Toca <strong>Vincular un dispositivo</strong></li>
+                                <li>Escanea este código QR</li>
+                            </ol>
+                        </div>
+                        <p style="color: #666;">Esta página se actualizará automáticamente al conectar</p>
+                    </div>
+                    <script>
+                        setTimeout(() => window.location.reload(), 5000);
+                    </script>
+                </body>
+            </html>
+        `);
+    } catch (error) {
+        res.status(500).send('Error generando QR: ' + error.message);
+    }
+});
+
+// Verificar estado de conexión
+app.get('/status', (req, res) => {
+    res.json({
+        connected: isConnected,
+        hasQR: qrCodeData !== null,
+        message: isConnected ? 'WhatsApp conectado' : 'WhatsApp no conectado'
+    });
+});
+
+// Enviar mensaje (endpoint principal)
+app.post('/enviar-mensaje', async (req, res) => {
+    const { numero, mensaje } = req.body;
+
+    if (!numero || !mensaje) {
+        return res.status(400).json({
+            success: false,
+            error: 'Se requiere número y mensaje'
+        });
+    }
+
+    try {
+        const result = await enviarMensaje(numero, mensaje);
+        res.json({
+            success: true,
+            data: result,
+            timestamp: new Date().toISOString()
+        });
+    } catch (error) {
+        res.status(500).json({
+            success: false,
+            error: error.message,
+            connected: isConnected
+        });
+    }
+});
+
+// Health check
+app.get('/', (req, res) => {
+    res.json({
+        service: 'WhatsApp Service (Gratuito)',
+        version: '1.0.0',
+        connected: isConnected,
+        endpoints: {
+            qr: 'GET /qr - Ver código QR',
+            status: 'GET /status - Estado de conexión',
+            enviarMensaje: 'POST /enviar-mensaje - Enviar mensaje'
+        }
+    });
+});
+
+// Iniciar servidor
+app.listen(PORT, () => {
+    console.log('\n╔════════════════════════════════════════════════════════╗');
+    console.log('║   🚀 Servicio WhatsApp GRATUITO - Iniciado            ║');
+    console.log('╚════════════════════════════════════════════════════════╝\n');
+    console.log(`📡 Servidor corriendo en: http://localhost:${PORT}`);
+    console.log(`📱 Ver código QR en: http://localhost:${PORT}/qr`);
+    console.log(`📊 Estado: http://localhost:${PORT}/status\n`);
+    console.log('⏳ Conectando a WhatsApp...\n');
+    
+    connectToWhatsApp();
+});
+
+// Manejo de errores
+process.on('uncaughtException', (error) => {
+    console.error('Error no capturado:', error);
+});
+
+process.on('unhandledRejection', (error) => {
+    console.error('Promesa rechazada:', error);
+});
+model
+package bo.sanmartin.creditos.model;
+
+import jakarta.persistence.*;
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDateTime;
+
+@Entity
+@Table(name = "registros_envio")
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+public class RegistroEnvio {
+    
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "socio_id", nullable = false)
+    private Socio socio;
+    
+    @Column(name = "fecha_envio", nullable = false)
+    private LocalDateTime fechaEnvio;
+    
+    @Column(name = "numero_destino", nullable = false)
+    private String numeroDestino;
+    
+    @Column(columnDefinition = "TEXT")
+    private String mensaje;
+    
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private EstadoEnvio estado;
+    
+    @Column(name = "mensaje_error", columnDefinition = "TEXT")
+    private String mensajeError;
+    
+    @Column(name = "id_externo")
+    private String idExterno; // ID del mensaje en la API de WhatsApp
+    
+    @Column(name = "fecha_vencimiento_referencia")
+    private LocalDateTime fechaVencimientoReferencia;
+    
+    public enum EstadoEnvio {
+        EXITOSO,
+        FALLIDO,
+        PENDIENTE
+    }
+    
+    @PrePersist
+    protected void onCreate() {
+        if (fechaEnvio == null) {
+            fechaEnvio = LocalDateTime.now();
+        }
+        if (estado == null) {
+            estado = EstadoEnvio.PENDIENTE;
+        }
+    }
+}
+--------------------------------
+package bo.sanmartin.creditos.model;
+
+import jakarta.persistence.*;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import lombok.AllArgsConstructor;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+
+@Entity
+@Table(name = "socios")
+@Data
+@NoArgsConstructor
+@AllArgsConstructor
+public class Socio {
+    
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+    
+    @Column(nullable = false)
+    private Boolean estado = false;
+    
+    @NotBlank(message = "El nombre es obligatorio")
+    @Column(nullable = false)
+    private String nombre;
+    
+    @NotBlank(message = "El apellido paterno es obligatorio")
+    @Column(name = "apellido_paterno", nullable = false)
+    private String apellidoPaterno;
+    
+    @Column(name = "apellido_materno")
+    private String apellidoMaterno;
+    
+    @Email(message = "El email debe ser válido")
+    @NotBlank(message = "El email es obligatorio")
+    @Column(nullable = false, unique = true)
+    private String email;
+    
+    @NotNull(message = "La fecha de vencimiento es obligatoria")
+    @Column(name = "fecha_vencimiento_pago", nullable = false)
+    private LocalDate fechaVencimientoPago;
+    
+    @NotBlank(message = "El número de socio es obligatorio")
+    @Column(name = "numero_socio", nullable = false, unique = true)
+    private String numeroSocio;
+    
+    @NotBlank(message = "El teléfono es obligatorio")
+    @Column(nullable = false)
+    private String telefono;
+    
+    @OneToMany(mappedBy = "socio", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<RegistroEnvio> registrosEnvio = new ArrayList<>();
+    
+    // Método helper para obtener nombre completo
+    public String getNombreCompleto() {
+        StringBuilder nombreCompleto = new StringBuilder(nombre)
+            .append(" ")
+            .append(apellidoPaterno);
+        
+        if (apellidoMaterno != null && !apellidoMaterno.isEmpty()) {
+            nombreCompleto.append(" ").append(apellidoMaterno);
+        }
+        
+        return nombreCompleto.toString();
+    }
+    
+    @PrePersist
+    protected void onCreate() {
+        if (estado == null) {
+            estado = false;
+        }
+    }
+}
+---------------------------
+repository
+package bo.sanmartin.creditos.repository;
+
+import bo.sanmartin.creditos.model.RegistroEnvio;
+import bo.sanmartin.creditos.model.Socio;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+@Repository
+public interface RegistroEnvioRepository extends JpaRepository<RegistroEnvio, Long> {
+    
+    List<RegistroEnvio> findBySocio(Socio socio);
+    
+    List<RegistroEnvio> findByEstado(RegistroEnvio.EstadoEnvio estado);
+    
+    @Query("SELECT r FROM RegistroEnvio r WHERE r.socio.id = :socioId ORDER BY r.fechaEnvio DESC")
+    List<RegistroEnvio> findBySocioIdOrderByFechaEnvioDesc(@Param("socioId") Long socioId);
+    
+    /**
+     * Verifica si ya se envió un mensaje a un socio para una fecha de vencimiento específica
+     */
+    @Query("SELECT COUNT(r) > 0 FROM RegistroEnvio r WHERE r.socio.id = :socioId " +
+           "AND DATE(r.fechaVencimientoReferencia) = DATE(:fechaVencimiento) " +
+           "AND r.estado = 'EXITOSO'")
+    boolean existeEnvioExitosoParaFecha(
+        @Param("socioId") Long socioId, 
+        @Param("fechaVencimiento") LocalDateTime fechaVencimiento
+    );
+    
+    @Query("SELECT r FROM RegistroEnvio r WHERE r.fechaEnvio BETWEEN :inicio AND :fin")
+    List<RegistroEnvio> findByFechaEnvioBetween(
+        @Param("inicio") LocalDateTime inicio, 
+        @Param("fin") LocalDateTime fin
+    );
+}
+--------------------------------------
+package bo.sanmartin.creditos.repository;
+
+import bo.sanmartin.creditos.model.Socio;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+
+@Repository
+public interface SocioRepository extends JpaRepository<Socio, Long> {
+    
+    Optional<Socio> findByNumeroSocio(String numeroSocio);
+    
+    Optional<Socio> findByEmail(String email);
+    
+    List<Socio> findByEstado(Boolean estado);
+    
+    /**
+     * Encuentra socios cuya fecha de vencimiento coincida con la fecha proporcionada
+     * y que tengan préstamos activos (estado = true)
+     */
+    @Query("SELECT s FROM Socio s WHERE s.fechaVencimientoPago = :fecha AND s.estado = true")
+    List<Socio> findByFechaVencimientoPagoAndEstadoTrue(@Param("fecha") LocalDate fecha);
+    
+    /**
+     * Encuentra socios con fecha de vencimiento entre dos fechas
+     */
+    @Query("SELECT s FROM Socio s WHERE s.fechaVencimientoPago BETWEEN :fechaInicio AND :fechaFin AND s.estado = true")
+    List<Socio> findSociosConVencimientoProximo(
+        @Param("fechaInicio") LocalDate fechaInicio, 
+        @Param("fechaFin") LocalDate fechaFin
+    );
+}
+scheduler
+package bo.sanmartin.creditos.scheduler;
+
+import bo.sanmartin.creditos.model.RegistroEnvio;
+import bo.sanmartin.creditos.model.Socio;
+import bo.sanmartin.creditos.repository.RegistroEnvioRepository;
+import bo.sanmartin.creditos.service.SocioService;
+import bo.sanmartin.creditos.service.WhatsAppService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDateTime;
+import java.util.List;
+
+@Component
+@RequiredArgsConstructor
+@Slf4j
+public class NotificacionScheduler {
+    
+    private final SocioService socioService;
+    private final WhatsAppService whatsAppService;
+    private final RegistroEnvioRepository registroEnvioRepository;
+    
+    @Value("${scheduler.hora-envio:9}")
+    private int horaEnvio;
+    
+    @Value("${scheduler.minuto-envio:0}")
+    private int minutoEnvio;
+    
+    /**
+     * Tarea programada que se ejecuta todos los días a la hora configurada
+     * Formato cron: segundo minuto hora día mes día-semana
+     * Por defecto: 0 0 9 * * * (9:00 AM todos los días)
+     */
+    @Scheduled(cron = "${scheduler.cron:0 0 9 * * *}")
+    public void enviarRecordatoriosPago() {
+        log.info("=== Iniciando proceso de envío de recordatorios de pago ===");
+        
+        try {
+            // Obtener socios con vencimiento mañana y préstamos activos
+            List<Socio> sociosConVencimiento = socioService.obtenerSociosConVencimientoManana();
+            
+            log.info("Se encontraron {} socios con vencimiento mañana", sociosConVencimiento.size());
+            
+            int enviadosExitosos = 0;
+            int enviadosFallidos = 0;
+            int enviadosOmitidos = 0;
+            
+            for (Socio socio : sociosConVencimiento) {
+                try {
+                    // Verificar si ya se envió un mensaje para esta fecha de vencimiento
+                    LocalDateTime fechaVencimiento = socio.getFechaVencimientoPago().atStartOfDay();
+                    boolean yaEnviado = registroEnvioRepository.existeEnvioExitosoParaFecha(
+                        socio.getId(), 
+                        fechaVencimiento
+                    );
+                    
+                    if (yaEnviado) {
+                        log.info("Omitiendo envío a {} - Ya se envió mensaje para esta fecha", 
+                            socio.getNombreCompleto());
+                        enviadosOmitidos++;
+                        continue;
+                    }
+                    
+                    // Enviar recordatorio
+                    RegistroEnvio registro = whatsAppService.enviarRecordatorioPago(socio);
+                    
+                    if (registro.getEstado() == RegistroEnvio.EstadoEnvio.EXITOSO) {
+                        enviadosExitosos++;
+                        log.info("✓ Recordatorio enviado a: {} - {}", 
+                            socio.getNombreCompleto(), 
+                            socio.getTelefono());
+                    } else {
+                        enviadosFallidos++;
+                        log.error("✗ Fallo al enviar a: {} - Error: {}", 
+                            socio.getNombreCompleto(), 
+                            registro.getMensajeError());
+                    }
+                    
+                    // Pequeña pausa entre envíos para no saturar la API
+                    Thread.sleep(1000);
+                    
+                } catch (Exception e) {
+                    enviadosFallidos++;
+                    log.error("Error al procesar socio {}: {}", 
+                        socio.getNombreCompleto(), 
+                        e.getMessage(), 
+                        e);
+                }
+            }
+            
+            log.info("=== Resumen del proceso ===");
+            log.info("Total socios procesados: {}", sociosConVencimiento.size());
+            log.info("Enviados exitosos: {}", enviadosExitosos);
+            log.info("Enviados fallidos: {}", enviadosFallidos);
+            log.info("Enviados omitidos (duplicados): {}", enviadosOmitidos);
+            log.info("=== Proceso finalizado ===");
+            
+        } catch (Exception e) {
+            log.error("Error crítico en el proceso de envío de recordatorios", e);
+        }
+    }
+    
+    /**
+     * Método manual para ejecutar el envío de recordatorios bajo demanda
+     */
+    public void ejecutarEnvioManual() {
+        log.info("Ejecutando envío manual de recordatorios");
+        enviarRecordatoriosPago();
+    }
+    
+    /**
+     * Tarea de monitoreo que se ejecuta cada hora para registrar el estado
+     */
+    @Scheduled(fixedRate = 3600000) // Cada hora
+    public void monitoreoProgramado() {
+        log.debug("Scheduler activo - próxima ejecución programada a las {}:{}", 
+            horaEnvio, 
+            minutoEnvio);
+    }
+}
+service
+package bo.sanmartin.creditos.service;
+
+import bo.sanmartin.creditos.model.Socio;
+import bo.sanmartin.creditos.repository.SocioRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class SocioService {
+    
+    private final SocioRepository socioRepository;
+    
+    @Transactional
+    public Socio registrarSocio(Socio socio) {
+        log.info("Registrando nuevo socio: {}", socio.getNombreCompleto());
+        
+        // Validar que no exista el número de socio
+        if (socioRepository.findByNumeroSocio(socio.getNumeroSocio()).isPresent()) {
+            throw new IllegalArgumentException("Ya existe un socio con el número: " + socio.getNumeroSocio());
+        }
+        
+        // Validar que no exista el email
+        if (socioRepository.findByEmail(socio.getEmail()).isPresent()) {
+            throw new IllegalArgumentException("Ya existe un socio con el email: " + socio.getEmail());
+        }
+        
+        return socioRepository.save(socio);
+    }
+    
+    @Transactional
+    public Socio actualizarSocio(Long id, Socio socioActualizado) {
+        Socio socioExistente = socioRepository.findById(id)
+            .orElseThrow(() -> new IllegalArgumentException("Socio no encontrado con ID: " + id));
+        
+        socioExistente.setNombre(socioActualizado.getNombre());
+        socioExistente.setApellidoPaterno(socioActualizado.getApellidoPaterno());
+        socioExistente.setApellidoMaterno(socioActualizado.getApellidoMaterno());
+        socioExistente.setEmail(socioActualizado.getEmail());
+        socioExistente.setTelefono(socioActualizado.getTelefono());
+        socioExistente.setEstado(socioActualizado.getEstado());
+        socioExistente.setFechaVencimientoPago(socioActualizado.getFechaVencimientoPago());
+        
+        log.info("Actualizando socio: {}", socioExistente.getNombreCompleto());
+        return socioRepository.save(socioExistente);
+    }
+    
+    @Transactional
+    public void cambiarEstadoSocio(Long id, Boolean nuevoEstado) {
+        Socio socio = socioRepository.findById(id)
+            .orElseThrow(() -> new IllegalArgumentException("Socio no encontrado con ID: " + id));
+        
+        socio.setEstado(nuevoEstado);
+        socioRepository.save(socio);
+        
+        log.info("Estado del socio {} cambiado a: {}", socio.getNombreCompleto(), nuevoEstado);
+    }
+    
+    public List<Socio> obtenerTodosLosSocios() {
+        return socioRepository.findAll();
+    }
+    
+    public Optional<Socio> obtenerSocioPorId(Long id) {
+        return socioRepository.findById(id);
+    }
+    
+    public Optional<Socio> obtenerSocioPorNumero(String numeroSocio) {
+        return socioRepository.findByNumeroSocio(numeroSocio);
+    }
+    
+    public List<Socio> obtenerSociosActivos() {
+        return socioRepository.findByEstado(true);
+    }
+    
+    public List<Socio> obtenerSociosConVencimientoManana() {
+        LocalDate manana = LocalDate.now().plusDays(1);
+        return socioRepository.findByFechaVencimientoPagoAndEstadoTrue(manana);
+    }
+    
+    @Transactional
+    public void eliminarSocio(Long id) {
+        if (!socioRepository.existsById(id)) {
+            throw new IllegalArgumentException("Socio no encontrado con ID: " + id);
+        }
+        socioRepository.deleteById(id);
+        log.info("Socio eliminado con ID: {}", id);
+    }
+}
+------------------------
+package bo.sanmartin.creditos.service;
+
+import bo.sanmartin.creditos.model.RegistroEnvio;
+import bo.sanmartin.creditos.model.Socio;
+import bo.sanmartin.creditos.repository.RegistroEnvioRepository;
+import lombok.extern.slf4j.Slf4j;
+import okhttp3.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.Base64;
+
+@Service
+@Slf4j
+public class WhatsAppService {
+    
+    private final RegistroEnvioRepository registroEnvioRepository;
+    private final OkHttpClient httpClient;
+    
+    @Value("${whatsapp.api.url}")
+    private String apiUrl;
+    
+    @Value("${whatsapp.api.account-sid}")
+    private String accountSid;
+    
+    @Value("${whatsapp.api.auth-token}")
+    private String authToken;
+    
+    @Value("${whatsapp.api.from-number}")
+    private String fromNumber;
+    
+    public WhatsAppService(RegistroEnvioRepository registroEnvioRepository) {
+        this.registroEnvioRepository = registroEnvioRepository;
+        this.httpClient = new OkHttpClient();
+    }
+    
+    /**
+     * Envía un mensaje de recordatorio de pago a un socio
+     */
+    public RegistroEnvio enviarRecordatorioPago(Socio socio) {
+        String mensaje = construirMensajeRecordatorio(socio);
+        String numeroDestino = formatearNumeroWhatsApp(socio.getTelefono());
+        
+        RegistroEnvio registro = new RegistroEnvio();
+        registro.setSocio(socio);
+        registro.setNumeroDestino(numeroDestino);
+        registro.setMensaje(mensaje);
+        registro.setFechaVencimientoReferencia(socio.getFechaVencimientoPago().atStartOfDay());
+        registro.setEstado(RegistroEnvio.EstadoEnvio.PENDIENTE);
+        
+        try {
+            log.info("Enviando mensaje WhatsApp a {}: {}", socio.getNombreCompleto(), numeroDestino);
+            
+            String respuesta = enviarMensajeTwilio(numeroDestino, mensaje);
+            
+            registro.setEstado(RegistroEnvio.EstadoEnvio.EXITOSO);
+            registro.setIdExterno(respuesta);
+            
+            log.info("Mensaje enviado exitosamente a {}", socio.getNombreCompleto());
+            
+        } catch (Exception e) {
+            log.error("Error al enviar mensaje a {}: {}", socio.getNombreCompleto(), e.getMessage(), e);
+            registro.setEstado(RegistroEnvio.EstadoEnvio.FALLIDO);
+            registro.setMensajeError(e.getMessage());
+        }
+        
+        return registroEnvioRepository.save(registro);
+    }
+    
+    /**
+     * Construye el mensaje de recordatorio personalizado
+     */
+    private String construirMensajeRecordatorio(Socio socio) {
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+        String fechaFormateada = socio.getFechaVencimientoPago().format(formatter);
+        
+        return String.format(
+            "Hola %s,\n\n" +
+            "Te recordamos que tu pago vence mañana %s.\n\n" +
+            "Número de socio: %s\n\n" +
+            "Por favor, realiza tu pago a tiempo para evitar cargos adicionales.\n\n" +
+            "Gracias por tu preferencia.",
+            socio.getNombre(),
+            fechaFormateada,
+            socio.getNumeroSocio()
+        );
+    }
+    
+    /**
+     * Formatea el número de teléfono al formato de WhatsApp
+     */
+    private String formatearNumeroWhatsApp(String telefono) {
+        // Eliminar espacios, guiones y paréntesis
+        String numeroLimpio = telefono.replaceAll("[\\s\\-()]", "");
+        
+        // Si no empieza con +, agregar el código de país (Bolivia: +591)
+        if (!numeroLimpio.startsWith("+")) {
+            numeroLimpio = "+591" + numeroLimpio;
+        }
+        
+        return "whatsapp:" + numeroLimpio;
+    }
+    
+    /**
+     * Envía el mensaje usando la API de Twilio
+     */
+    private String enviarMensajeTwilio(String numeroDestino, String mensaje) throws Exception {
+        String url = apiUrl.replace("{accountSid}", accountSid);
+        
+        RequestBody formBody = new FormBody.Builder()
+            .add("From", fromNumber)
+            .add("To", numeroDestino)
+            .add("Body", mensaje)
+            .build();
+        
+        String credentials = accountSid + ":" + authToken;
+        String basicAuth = "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes());
+        
+        Request request = new Request.Builder()
+            .url(url)
+            .header("Authorization", basicAuth)
+            .post(formBody)
+            .build();
+        
+        try (Response response = httpClient.newCall(request).execute()) {
+            if (!response.isSuccessful()) {
+                throw new Exception("Error en la API: " + response.code() + " - " + response.message());
+            }
+            
+            String responseBody = response.body() != null ? response.body().string() : "";
+            log.debug("Respuesta de Twilio: {}", responseBody);
+            
+            // Extraer el SID del mensaje de la respuesta (simplificado)
+            return responseBody;
+        }
+    }
+    
+    /**
+     * Método alternativo para testing o usar otra API de WhatsApp
+     */
+    public RegistroEnvio enviarMensajeSimulado(Socio socio) {
+        String mensaje = construirMensajeRecordatorio(socio);
+        String numeroDestino = formatearNumeroWhatsApp(socio.getTelefono());
+        
+        RegistroEnvio registro = new RegistroEnvio();
+        registro.setSocio(socio);
+        registro.setNumeroDestino(numeroDestino);
+        registro.setMensaje(mensaje);
+        registro.setFechaVencimientoReferencia(socio.getFechaVencimientoPago().atStartOfDay());
+        registro.setEstado(RegistroEnvio.EstadoEnvio.EXITOSO);
+        registro.setIdExterno("SIMULADO-" + System.currentTimeMillis());
+        
+        log.info("SIMULACIÓN - Mensaje a {}: {}", numeroDestino, mensaje);
+        
+        return registroEnvioRepository.save(registro);
+    }
+}
